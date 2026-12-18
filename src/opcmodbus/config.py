@@ -26,6 +26,7 @@ SECURITY_POLICIES = [
     "Basic128Rsa15",
 ]
 SECURITY_MODES = ["None", "Sign", "SignAndEncrypt"]
+MODBUS_TRANSPORTS = ["rtu", "rtu_tcp", "tcp"]
 
 
 def default_data_dir() -> Path:
@@ -115,6 +116,30 @@ class SerialConfig(BaseModel):
         return v
 
 
+class TransportConfig(BaseModel):
+    """Транспорт Modbus slave: RTU (COM), RTU over TCP или Modbus TCP (TCP-сервер)."""
+
+    mode: Literal["rtu", "rtu_tcp", "tcp"] = "rtu"
+    host: str = "0.0.0.0"
+    port: int = Field(default=502, ge=1, le=65535)
+
+    @field_validator("host")
+    @classmethod
+    def _strip_host(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            raise ValueError("Не задан адрес прослушивания TCP")
+        return v
+
+    @property
+    def is_tcp(self) -> bool:
+        return self.mode in ("rtu_tcp", "tcp")
+
+    @property
+    def endpoint(self) -> str:
+        return f"{self.host}:{self.port}"
+
+
 class SlaveConfig(BaseModel):
     unit_id: int = Field(default=1, ge=1, le=247)
     holding_size: int = Field(default=1000, ge=1, le=65535)
@@ -134,6 +159,7 @@ class GeneralConfig(BaseModel):
 class AppConfig(BaseModel):
     version: int = 1
     opc: OpcConfig = Field(default_factory=OpcConfig)
+    transport: TransportConfig = Field(default_factory=TransportConfig)
     serial: SerialConfig = Field(default_factory=SerialConfig)
     slave: SlaveConfig = Field(default_factory=SlaveConfig)
     register_map: list[TagMapping] = Field(default_factory=list)

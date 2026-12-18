@@ -252,6 +252,7 @@ select option { background: #131a24; color: var(--text); }
 
 .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 11px 12px; }
 .form-grid .span-2 { grid-column: span 2; }
+.form-grid.sub-settings { margin-top: 11px; }
 .form-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end; }
 
 .input-with-btn { display: flex; gap: 6px; }

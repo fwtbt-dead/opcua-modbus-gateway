@@ -144,6 +144,7 @@ class Gateway:
         return (
             old.opc.model_dump_json() != new.opc.model_dump_json()
             or old.opc.password != new.opc.password
+            or old.transport.model_dump_json() != new.transport.model_dump_json()
             or old.serial.model_dump_json() != new.serial.model_dump_json()
             or old.slave.model_dump_json() != new.slave.model_dump_json()
             or old.register_map != new.register_map

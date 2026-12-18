@@ -553,7 +553,7 @@ def _merge_config(cur: AppConfig, payload: dict) -> AppConfig:
     data["opc"].pop("password", None)
     data["opc"].pop("password_enc", None)
 
-    for section in ("opc", "serial", "slave", "web", "general"):
+    for section in ("opc", "transport", "serial", "slave", "web", "general"):
         patch = payload.get(section)
         if patch is None:
             continue

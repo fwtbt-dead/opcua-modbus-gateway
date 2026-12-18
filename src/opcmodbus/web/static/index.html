@@ -21,7 +21,7 @@
   <div class="pills" id="hdr-pills">
     <span class="pill pill-muted" id="pill-state" title="Состояние шлюза">Шлюз: …</span>
     <span class="pill pill-muted" id="pill-opc" title="Состояние подключения OPC UA">OPC: …</span>
-    <span class="pill pill-muted" id="pill-modbus" title="Состояние Modbus RTU slave">Modbus: …</span>
+    <span class="pill pill-muted" id="pill-modbus" title="Состояние Modbus slave">Modbus: …</span>
   </div>
   <div class="actions">
     <button id="btn-start" class="btn btn-primary" title="Запустить шлюз">▶ Старт</button>
@@ -226,10 +226,19 @@
     <div class="grid-2">
       <div class="card">
         <div class="card-head">
-          <h2>Последовательный порт (Modbus RTU slave)</h2>
-          <span class="hint">RS-485 / RS-232, физический COM-порт</span>
+          <h2>Интерфейс Modbus slave</h2>
+          <span class="hint">RTU (COM-порт) · RTU over TCP · Modbus TCP</span>
         </div>
         <div class="form-grid">
+          <label class="span-2">Транспорт Modbus
+            <select id="modbus-transport">
+              <option value="rtu">Modbus RTU — COM-порт (RS-485 / RS-232)</option>
+              <option value="rtu_tcp">Modbus RTU over TCP — RTU-кадры (CRC16) поверх TCP</option>
+              <option value="tcp">Modbus TCP — MBAP поверх TCP</option>
+            </select>
+          </label>
+        </div>
+        <div id="serial-settings" class="form-grid sub-settings">
           <label class="span-2">COM-порт
             <div class="input-with-btn">
               <input type="text" id="serial-port" list="dl-ports" placeholder="COM3" autocomplete="off" spellcheck="false">
@@ -264,10 +273,27 @@
             <input type="number" id="serial-timeout" min="0.01" max="10" step="0.01">
           </label>
         </div>
-        <div class="hint-block">
+        <div class="hint-block" id="serial-hint">
           Пример: <code>9600 8N1</code> — 9600 бод, 8 бит данных, без чётности, 1 стоп-бит.
           Для проверки без COM-порта можно указать виртуальный порт <code>socket://127.0.0.1:5020</code>
           (pymodbus откроет TCP-сервер с RTU-фреймером).
+        </div>
+        <div id="tcp-settings" class="hidden">
+          <div class="form-grid sub-settings">
+            <label>Адрес прослушивания
+              <input type="text" id="tcp-host" placeholder="0.0.0.0" autocomplete="off" spellcheck="false">
+            </label>
+            <label>Порт TCP
+              <input type="number" id="tcp-port" min="1" max="65535" step="1" placeholder="502">
+            </label>
+          </div>
+          <div class="hint-block">
+            Шлюз работает как Modbus slave и слушает входящие подключения на указанном адресе и порту.
+            <code>0.0.0.0</code> — все сетевые интерфейсы (доступ из локальной сети),
+            <code>127.0.0.1</code> — только этот компьютер. Стандартный порт Modbus — <code>502</code>;
+            для <b>RTU over TCP</b> часто используют <code>502</code> или <code>5020</code>.
+            В режиме <b>RTU over TCP</b> мастер отправляет RTU-кадры с CRC16, в режиме <b>Modbus TCP</b> — кадры с MBAP-заголовком.
+          </div>
         </div>
       </div>
 
@@ -295,7 +321,7 @@
           Поддерживаемые функции Modbus: <code>03</code> (чтение Holding), <code>04</code> (чтение Input),
           <code>06/16</code> для записи отклоняются с исключением <code>01 ILLEGAL FUNCTION</code> —
           шлюз работает только на чтение OPC UA → Modbus.
-          Изменение параметров порта или slave при работающем шлюзе приводит к его автоматическому перезапуску.
+          Изменение параметров транспорта, порта или slave при работающем шлюзе приводит к его автоматическому перезапуску.
         </div>
       </div>
     </div>
@@ -315,7 +341,7 @@
         <div class="stat-sub mono" id="mon-endpoint">—</div>
       </div>
       <div class="stat-card">
-        <div class="stat-label">Modbus RTU slave</div>
+        <div class="stat-label">Modbus slave</div>
         <div class="stat-value"><span class="badge" id="mon-modbus">—</span></div>
         <div class="stat-sub mono" id="mon-serial">—</div>
       </div>

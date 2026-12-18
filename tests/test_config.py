@@ -10,6 +10,7 @@ from opcmodbus.config import (
     OpcConfig,
     SerialConfig,
     SlaveConfig,
+    TransportConfig,
     config_from_file_data,
     config_to_file_data,
 )
@@ -24,6 +25,10 @@ class TestModels:
         assert cfg.web.host == "127.0.0.1"
         assert cfg.general.autostart is True
         assert cfg.register_map == []
+        assert cfg.transport.mode == "rtu"
+        assert cfg.transport.host == "0.0.0.0"
+        assert cfg.transport.port == 502
+        assert cfg.transport.is_tcp is False
 
     @pytest.mark.parametrize("policy,mode", [("Basic256Sha256", "None"), ("None", "Sign"), ("None", "SignAndEncrypt")])
     def test_bad_security_combos(self, policy, mode):
@@ -51,6 +56,30 @@ class TestModels:
     def test_slave_unit_range(self, unit):
         with pytest.raises(ValidationError):
             SlaveConfig(unit_id=unit)
+
+    def test_transport_validation(self):
+        t = TransportConfig(mode="rtu_tcp", host=" 127.0.0.1 ", port=5020)
+        assert t.mode == "rtu_tcp" and t.host == "127.0.0.1"
+        assert t.is_tcp is True and t.endpoint == "127.0.0.1:5020"
+        assert TransportConfig(mode="tcp").is_tcp is True
+        assert TransportConfig().is_tcp is False
+        with pytest.raises(ValidationError):
+            TransportConfig(mode="udp")
+        with pytest.raises(ValidationError):
+            TransportConfig(host="   ")
+        for port in (0, 65536):
+            with pytest.raises(ValidationError):
+                TransportConfig(port=port)
+
+    def test_legacy_config_without_transport(self, tmp_path):
+        path = tmp_path / "config.json"
+        path.write_text(
+            json.dumps({"version": 1, "serial": {"port": "COM4"}}), encoding="utf-8"
+        )
+        store = ConfigStore(path)
+        assert store.config.transport.mode == "rtu"
+        assert store.config.serial.port == "COM4"
+        assert config_from_file_data({"serial": {"port": "COM5"}}).transport.mode == "rtu"
 
     def test_tag_validation(self):
         with pytest.raises(ValidationError):
@@ -132,6 +161,21 @@ class TestConfigStore:
         assert "password" not in public["opc"]
         assert "password_enc" not in public["opc"]
         assert "secret" not in json.dumps(public, ensure_ascii=False)
+
+    def test_transport_roundtrip(self, tmp_path):
+        path = tmp_path / "config.json"
+        store = ConfigStore(path)
+        cfg = store.config.model_copy(deep=True)
+        cfg.transport.mode = "tcp"
+        cfg.transport.host = "127.0.0.1"
+        cfg.transport.port = 1502
+        store.save(cfg)
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        assert raw["transport"] == {"mode": "tcp", "host": "127.0.0.1", "port": 1502}
+        loaded = ConfigStore(path).config
+        assert loaded.transport.mode == "tcp"
+        assert loaded.transport.host == "127.0.0.1"
+        assert loaded.transport.port == 1502
 
     def test_legacy_plaintext_password_migrated(self, tmp_path):
         raw = AppConfig().model_dump(mode="json")

@@ -141,8 +141,20 @@ class BridgeEngine:
         return cfg.opc.model_dump_json(), cfg.opc.password
 
     @staticmethod
-    def _io_signature(cfg: AppConfig) -> tuple[str, str]:
-        return cfg.serial.model_dump_json(), cfg.slave.model_dump_json()
+    def _io_signature(cfg: AppConfig) -> tuple[str, str, str]:
+        return (
+            cfg.transport.model_dump_json(),
+            cfg.serial.model_dump_json(),
+            cfg.slave.model_dump_json(),
+        )
+
+    @staticmethod
+    def _modbus_destination(cfg: AppConfig) -> str:
+        t = cfg.transport
+        if t.mode == "rtu":
+            return f"{cfg.serial.port} (RTU)"
+        title = "RTU over TCP" if t.mode == "rtu_tcp" else "Modbus TCP"
+        return f"{t.endpoint} ({title})"
 
     def _emit(self, type_: str, data: Any) -> None:
         cb = self.on_event
@@ -168,6 +180,9 @@ class BridgeEngine:
             "last_error": self.last_error,
             "opc_error": self.opc_error,
             "endpoint": cfg.opc.endpoint,
+            "transport": cfg.transport.mode,
+            "tcp_host": cfg.transport.host,
+            "tcp_port": cfg.transport.port,
             "serial_port": cfg.serial.port,
             "unit_id": cfg.slave.unit_id,
             "baudrate": cfg.serial.baudrate,
@@ -331,7 +346,8 @@ class BridgeEngine:
         self._flush_now()
         log.info(
             "Шлюз запущен: OPC UA %s -> %s, slave %d (HR %d / IR %d, тегов %d)",
-            self.config.opc.endpoint, self.config.serial.port, self.config.slave.unit_id,
+            self.config.opc.endpoint, self._modbus_destination(self.config),
+            self.config.slave.unit_id,
             self.config.slave.holding_size, self.config.slave.input_size, len(self._active),
         )
 

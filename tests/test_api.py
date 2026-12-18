@@ -136,6 +136,55 @@ async def test_config_validation_errors(api):
     assert gw.store.config.slave.unit_id == 1
 
 
+async def test_transport_config_and_status(api):
+    gw, client, app = api
+    r = await client.put(
+        "/api/config",
+        json={"transport": {"mode": "rtu_tcp", "host": "127.0.0.1", "port": 5020}},
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["config"]["transport"] == {
+        "mode": "rtu_tcp", "host": "127.0.0.1", "port": 5020,
+    }
+    eng = body["engine"]
+    assert eng["transport"] == "rtu_tcp"
+    assert eng["tcp_host"] == "127.0.0.1" and eng["tcp_port"] == 5020
+    # старые поля статуса сохранены для совместимости
+    assert eng["serial_port"] == "COM1" and eng["baudrate"] == 9600
+    on_disk = json.loads(gw.config_path.read_text(encoding="utf-8"))
+    assert on_disk["transport"]["mode"] == "rtu_tcp"
+    assert on_disk["transport"]["port"] == 5020
+
+    # частичное обновление: меняется только порт, режим и адрес сохраняются
+    r = await client.put("/api/config", json={"transport": {"port": 1502}})
+    assert r.status_code == 200, r.text
+    assert gw.store.config.transport.mode == "rtu_tcp"
+    assert gw.store.config.transport.host == "127.0.0.1"
+    assert gw.store.config.transport.port == 1502
+    assert r.json()["engine"]["tcp_port"] == 1502
+
+    # неверные значения отклоняются, конфигурация не меняется
+    for bad in (
+        {"mode": "udp"},
+        {"mode": "Modbus TCP"},
+        {"host": "   "},
+        {"port": 0},
+        {"port": 65536},
+        {"port": "abc"},
+    ):
+        r = await client.put("/api/config", json={"transport": bad})
+        assert r.status_code == 422, (bad, r.text)
+    assert gw.store.config.transport.mode == "rtu_tcp"
+    assert gw.store.config.transport.port == 1502
+
+    # переключение на Modbus TCP
+    r = await client.put("/api/config", json={"transport": {"mode": "tcp"}})
+    assert r.status_code == 200, r.text
+    assert r.json()["engine"]["transport"] == "tcp"
+    assert gw.store.config.transport.host == "127.0.0.1"
+
+
 async def test_web_change_reports_restart(api):
     gw, client, app = api
     r = await client.put("/api/config", json={"web": {"port": 9090}})
@@ -349,6 +398,10 @@ async def test_index_page_served(tmp_path):
                 assert asset in page
                 r = await client.get(f"/static/{asset}")
                 assert r.status_code == 200
+            for element_id in ("modbus-transport", "serial-settings", "tcp-settings", "tcp-host", "tcp-port"):
+                assert f'id="{element_id}"' in page
+            for mode in ('value="rtu"', 'value="rtu_tcp"', 'value="tcp"'):
+                assert mode in page
             r = await client.get("/favicon.ico")
             assert r.status_code == 200
             assert "svg" in r.headers["content-type"]

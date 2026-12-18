@@ -39,7 +39,12 @@ function renderMonitor() {
   setBadgeEl($('#mon-modbus'), c[0], c[1]);
   $('#mon-endpoint').textContent = st.endpoint || '—';
   $('#mon-endpoint').title = st.endpoint || '';
-  $('#mon-serial').textContent = `${st.serial_port || '—'} · ${st.baudrate ?? '—'} бод · slave ${st.unit_id ?? '—'}`;
+  const mMode = st.transport || 'rtu';
+  const mWhere = mMode === 'rtu'
+    ? `${st.serial_port || '—'} · ${st.baudrate ?? '—'} бод`
+    : `${transportTitle(mMode)} · ${st.tcp_host || '0.0.0.0'}:${st.tcp_port ?? 502}`;
+  $('#mon-serial').textContent = `${mWhere} · slave ${st.unit_id ?? '—'}`;
+  $('#mon-serial').title = $('#mon-serial').textContent;
   $('#mon-tags-count').textContent = `${st.active_tags ?? 0} акт. / ${st.tags ?? 0} всего`;
   $('#mon-nodes-count').textContent = `Узлов в подписке: ${st.mapped_nodes ?? 0}`;
   $('#mon-uptime').textContent = uptimeText(st);
@@ -160,8 +165,19 @@ function renderRegisters(r) {
 
 // ------------------------------------------------------------------ порт и slave
 
+function syncTransportFields() {
+  const isRtu = $('#modbus-transport').value === 'rtu';
+  $('#serial-settings').classList.toggle('hidden', !isRtu);
+  $('#serial-hint').classList.toggle('hidden', !isRtu);
+  $('#tcp-settings').classList.toggle('hidden', isRtu);
+}
+
 function fillPortForm() {
+  const t = S.config.transport || { mode: 'rtu', host: '0.0.0.0', port: 502 };
   const s = S.config.serial, v = S.config.slave;
+  $('#modbus-transport').value = t.mode || 'rtu';
+  $('#tcp-host').value = t.host || '0.0.0.0';
+  $('#tcp-port').value = t.port ?? 502;
   $('#serial-port').value = s.port;
   $('#serial-baudrate').value = s.baudrate;
   $('#serial-bytesize').value = String(s.bytesize);
@@ -171,8 +187,11 @@ function fillPortForm() {
   $('#slave-unit').value = v.unit_id;
   $('#slave-holding').value = v.holding_size;
   $('#slave-input').value = v.input_size;
-  $('#port-saved-summary').innerHTML = 'Сохранено: <code>' + esc(s.port) + '</code>, ' + s.baudrate + ' бод, '
-    + s.bytesize + esc(s.parity) + esc(s.stopbits) + ' · slave <b>' + v.unit_id + '</b>, HR ' + v.holding_size + ', IR ' + v.input_size;
+  syncTransportFields();
+  const where = (t.mode || 'rtu') === 'rtu'
+    ? `<code>${esc(s.port)}</code>, ${s.baudrate} бод, ${s.bytesize}${esc(s.parity)}${esc(s.stopbits)}`
+    : `${esc(transportTitle(t.mode))}, <code>${esc(t.host)}:${esc(t.port)}</code>`;
+  $('#port-saved-summary').innerHTML = 'Сохранено: ' + where + ' · slave <b>' + v.unit_id + '</b>, HR ' + v.holding_size + ', IR ' + v.input_size;
 }
 
 async function loadPorts() {
@@ -189,9 +208,27 @@ async function loadPorts() {
 }
 
 async function savePort() {
+  const mode = $('#modbus-transport').value;
+  const tcpHost = $('#tcp-host').value.trim();
+  const tcpPort = parseInt($('#tcp-port').value, 10);
+  const serialPort = $('#serial-port').value.trim();
+  if (mode === 'rtu') {
+    if (!serialPort) { toast('Укажите COM-порт', 'error'); return; }
+  } else {
+    if (!tcpHost) { toast('Укажите адрес прослушивания TCP', 'error'); return; }
+    if (!Number.isInteger(tcpPort) || tcpPort < 1 || tcpPort > 65535) {
+      toast('Порт TCP должен быть целым числом 1…65535', 'error');
+      return;
+    }
+  }
   const payload = {
+    transport: {
+      mode,
+      host: tcpHost || '0.0.0.0',
+      port: Number.isInteger(tcpPort) ? tcpPort : 502,
+    },
     serial: {
-      port: $('#serial-port').value.trim(),
+      port: serialPort,
       baudrate: Math.round(numVal('#serial-baudrate', 9600)),
       bytesize: parseInt($('#serial-bytesize').value, 10),
       parity: $('#serial-parity').value,
@@ -204,7 +241,6 @@ async function savePort() {
       input_size: Math.round(numVal('#slave-input', 1000)),
     },
   };
-  if (!payload.serial.port) { toast('Укажите COM-порт', 'error'); return; }
   const btn = $('#btn-port-save');
   btn.disabled = true;
   try {
@@ -344,6 +380,7 @@ function bindEvents() {
   bindMapEvents();
 
   // Порт и slave
+  $('#modbus-transport').addEventListener('change', syncTransportFields);
   $('#btn-port-save').addEventListener('click', savePort);
   $('#btn-refresh-ports').addEventListener('click', loadPorts);
 

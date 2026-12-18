@@ -26,6 +26,8 @@ const DATATYPES = [['bool', 'bool'], ['int16', 'int16'], ['uint16', 'uint16'], [
   ['float', 'float'], ['int64', 'int64'], ['uint64', 'uint64'], ['double', 'double'], ['string', 'string']];
 const ORDERS = [['ABCD', 'ABCD'], ['CDAB', 'CDAB'], ['BADC', 'BADC'], ['DCBA', 'DCBA']];
 const ONERR = [['hold_last', 'Оставить'], ['zero', 'Нули'], ['constant', 'Константа']];
+const TRANSPORTS = { rtu: 'Modbus RTU', rtu_tcp: 'Modbus RTU over TCP', tcp: 'Modbus TCP' };
+const transportTitle = (mode) => TRANSPORTS[mode] || String(mode || 'Modbus RTU');
 
 // ------------------------------------------------------------------ состояние
 
@@ -200,7 +202,11 @@ function renderHeader() {
   }, st.modbus);
 
   $('#pill-opc').title = 'OPC UA: ' + (st.endpoint || '—') + (st.opc_error ? ' · ' + st.opc_error : '');
-  $('#pill-modbus').title = `Modbus RTU slave: ${st.serial_port || '—'}, адрес ${st.unit_id ?? '—'}`
+  const mMode = st.transport || 'rtu';
+  const mAddr = mMode === 'rtu'
+    ? (st.serial_port || '—')
+    : `${st.tcp_host || '0.0.0.0'}:${st.tcp_port ?? 502}`;
+  $('#pill-modbus').title = `${transportTitle(mMode)} slave: ${mAddr}, адрес ${st.unit_id ?? '—'}`
     + (st.state === 'error' && st.last_error ? ' · ' + st.last_error : '');
 
   $('#btn-start').disabled = st.state === 'running' || st.state === 'starting' || !st.state;

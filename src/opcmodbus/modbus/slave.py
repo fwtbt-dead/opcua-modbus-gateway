@@ -1,4 +1,4 @@
-"""Modbus RTU slave на последовательном порту (pymodbus 3.16, API SimDevice).
+"""Modbus slave: RTU на последовательном порту, RTU over TCP или Modbus TCP.
 
 Регистры разделены на две независимые области:
   * holding — Holding Registers (функции 3/6/16, чтение мастером);
@@ -26,7 +26,7 @@ AREAS = (AREA_HOLDING, AREA_INPUT)
 
 
 class ModbusSlaveError(Exception):
-    """Не удалось запустить Modbus RTU slave."""
+    """Не удалось запустить Modbus slave."""
 
 
 class RegisterStore(Protocol):
@@ -148,8 +148,12 @@ def make_sim_device(unit_id: int, holding_size: int, input_size: int):
     )
 
 
+def _mode_title(mode: str) -> str:
+    return {"rtu_tcp": "RTU over TCP", "tcp": "TCP"}.get(mode, "RTU")
+
+
 class ModbusSlaveRunner:
-    """Жизненный цикл Modbus RTU slave на COM-порту."""
+    """Жизненный цикл Modbus slave (RTU / RTU over TCP / Modbus TCP)."""
 
     def __init__(self, cfg: AppConfig):
         self.cfg = cfg
@@ -157,62 +161,105 @@ class ModbusSlaveRunner:
         self._server = None
         self._task: asyncio.Task | None = None
 
+    def _describe(self) -> str:
+        t = self.cfg.transport
+        if t.mode == "rtu":
+            return self.cfg.serial.port
+        return f"{t.endpoint} ({_mode_title(t.mode)})"
+
+    def _start_error(self, detail: str) -> str:
+        t = self.cfg.transport
+        s = self.cfg.serial
+        if t.mode == "rtu":
+            return (
+                f"COM-порт {s.port} не открыт "
+                f"({s.baudrate} {s.bytesize}{s.parity}{s.stopbits:g}): "
+                f"{detail or 'сервер завершился сразу после запуска'}"
+            )
+        reason = detail or "порт занят или адрес недоступен"
+        return f"Не удалось открыть TCP {t.endpoint} ({_mode_title(t.mode)}): {reason}"
+
     async def start(self) -> None:
         from pymodbus.framer import FramerType
-        from pymodbus.server import ModbusSerialServer
+        from pymodbus.server import ModbusSerialServer, ModbusTcpServer
 
         s = self.cfg.serial
+        t = self.cfg.transport
         slave = self.cfg.slave
         try:
             sim_device = make_sim_device(slave.unit_id, slave.holding_size, slave.input_size)
-            server = ModbusSerialServer(
-                context=sim_device,
-                framer=FramerType.RTU,
-                port=s.port,
-                baudrate=s.baudrate,
-                bytesize=s.bytesize,
-                parity=s.parity,
-                stopbits=s.stopbits,
-                timeout=s.timeout,
-                reconnect_delay=2,
-                # Чужие адреса (и broadcast) молча игнорируем: на линии RS-485
-                # slave не должен отвечать на запросы к другим устройствам.
-                ignore_missing_devices=True,
-            )
+            if t.mode == "rtu":
+                server = ModbusSerialServer(
+                    context=sim_device,
+                    framer=FramerType.RTU,
+                    port=s.port,
+                    baudrate=s.baudrate,
+                    bytesize=s.bytesize,
+                    parity=s.parity,
+                    stopbits=s.stopbits,
+                    timeout=s.timeout,
+                    reconnect_delay=2,
+                    # Чужие адреса (и broadcast) молча игнорируем: на линии RS-485
+                    # slave не должен отвечать на запросы к другим устройствам.
+                    ignore_missing_devices=True,
+                )
+            else:
+                framer = FramerType.RTU if t.mode == "rtu_tcp" else FramerType.SOCKET
+                server = ModbusTcpServer(
+                    context=sim_device,
+                    framer=framer,
+                    address=(t.host, t.port),
+                    ignore_missing_devices=True,
+                )
         except Exception as exc:
-            raise ModbusSlaveError(f"Не удалось создать Modbus RTU slave: {exc}") from exc
+            raise ModbusSlaveError(
+                f"Не удалось создать Modbus {_mode_title(t.mode)} slave: {exc}"
+            ) from exc
 
-        store = SimRegisterStore(server, slave.unit_id)
+        try:
+            store = SimRegisterStore(server, slave.unit_id)
+        except Exception:
+            with suppress(Exception):
+                await server.shutdown()
+            raise
+
         self._server = server
         self.store = store
-        self._task = asyncio.create_task(server.serve_forever(), name="modbus-rtu-slave")
+        self._task = asyncio.create_task(
+            server.serve_forever(), name=f"modbus-{t.mode}-slave"
+        )
 
         loop = asyncio.get_running_loop()
         deadline = loop.time() + 5.0
         while True:
             if self._task.done():
-                exc = None
-                with suppress(Exception):
-                    exc = self._task.exception()
-                self._task = None
+                task, self._task = self._task, None
                 self._server = None
                 self.store = None
-                detail = str(exc) if exc else "сервер завершился сразу после запуска"
-                raise ModbusSlaveError(
-                    f"COM-порт {s.port} не открыт ({s.baudrate} {s.bytesize}{s.parity}{s.stopbits:g}): {detail}"
-                )
+                exc = None
+                with suppress(Exception):
+                    exc = task.exception()
+                detail = str(exc) if exc else ""
+                raise ModbusSlaveError(self._start_error(detail))
             if getattr(server, "transport", None) is not None:
                 break
             if loop.time() > deadline:
                 await self._abort(server)
-                raise ModbusSlaveError(f"COM-порт {s.port}: превышен таймаут открытия")
+                raise ModbusSlaveError(self._start_error("превышен таймаут открытия"))
             await asyncio.sleep(0.02)
 
-        log.info(
-            "Modbus RTU slave запущен: %s %d %d%s%g, адрес %d, HR %d, IR %d",
-            s.port, s.baudrate, s.bytesize, s.parity, s.stopbits,
-            slave.unit_id, slave.holding_size, slave.input_size,
-        )
+        if t.mode == "rtu":
+            log.info(
+                "Modbus RTU slave запущен: %s %d %d%s%g, адрес %d, HR %d, IR %d",
+                s.port, s.baudrate, s.bytesize, s.parity, s.stopbits,
+                slave.unit_id, slave.holding_size, slave.input_size,
+            )
+        else:
+            log.info(
+                "Modbus %s slave запущен: %s, адрес %d, HR %d, IR %d",
+                _mode_title(t.mode), t.endpoint,
+                slave.unit_id, slave.holding_size, slave.input_size,
+            )
 
     async def _abort(self, server) -> None:
         task, self._task = self._task, None
@@ -252,4 +299,4 @@ class ModbusSlaveRunner:
             raise
         except Exception:
             pass
-        log.info("Modbus RTU slave остановлен (%s)", self.cfg.serial.port)
+        log.info("Modbus slave остановлен (%s)", self._describe())
