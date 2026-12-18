@@ -1,0 +1,18 @@
+# Python / окружение
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+
+# Артефакты сборки и релизные архивы (создаются scripts\build-exe.ps1)
+build/
+dist/
+releases/
+
+# IDE / ОС
+.idea/
+.vscode/
+Thumbs.db
+Desktop.ini
+*.swp

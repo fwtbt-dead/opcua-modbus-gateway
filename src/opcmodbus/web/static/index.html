@@ -1,0 +1,461 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>OPC UA → Modbus RTU — шлюз</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <div class="logo" aria-hidden="true">
+      <svg viewBox="0 0 32 32" width="26" height="26"><path d="M4 10h18l-4-4M28 22H10l4 4" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </div>
+    <div>
+      <h1>OPC UA → Modbus RTU</h1>
+      <div class="subtitle">шлюз телеметрии · <span id="hdr-version"></span></div>
+    </div>
+  </div>
+  <div class="pills" id="hdr-pills">
+    <span class="pill pill-muted" id="pill-state" title="Состояние шлюза">Шлюз: …</span>
+    <span class="pill pill-muted" id="pill-opc" title="Состояние подключения OPC UA">OPC: …</span>
+    <span class="pill pill-muted" id="pill-modbus" title="Состояние Modbus RTU slave">Modbus: …</span>
+  </div>
+  <div class="actions">
+    <button id="btn-start" class="btn btn-primary" title="Запустить шлюз">▶ Старт</button>
+    <button id="btn-stop" class="btn" title="Остановить шлюз">■ Стоп</button>
+    <button id="btn-restart" class="btn" title="Перезапустить шлюз">⟳ Перезапуск</button>
+    <span class="ws-indicator" id="ws-indicator" title="Связь с веб-сервером шлюза">●</span>
+  </div>
+</header>
+
+<nav class="tabs" id="tabs">
+  <button data-tab="servers" class="active">Серверы</button>
+  <button data-tab="tags">Теги</button>
+  <button data-tab="map">Карта регистров <span class="tab-badge" id="tab-map-badge"></span></button>
+  <button data-tab="port">Порт и slave</button>
+  <button data-tab="monitor">Монитор</button>
+  <button data-tab="system">Система</button>
+</nav>
+
+<div id="global-error" class="banner hidden"></div>
+
+<main>
+  <!-- ============================================================ СЕРВЕРЫ -->
+  <section id="tab-servers" class="tab active">
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-head">
+          <h2>Поиск OPC UA серверов в сети</h2>
+          <span class="hint">FindServers / GetEndpoints + проверка TCP-порта</span>
+        </div>
+        <div class="form-row">
+          <label class="grow">Адрес, имя хоста, подсеть или диапазон
+            <input type="text" id="scan-target" placeholder="192.168.1.0/24, 192.168.1.10-20, plc.local или opc.tcp://host:4840" autocomplete="off">
+          </label>
+          <label class="w-90">Порт
+            <input type="number" id="scan-port" value="4840" min="1" max="65535">
+          </label>
+          <label class="w-90">Таймаут, с
+            <input type="number" id="scan-timeout" value="1.5" min="0.2" max="10" step="0.1">
+          </label>
+          <button id="btn-scan" class="btn btn-primary">Найти серверы</button>
+        </div>
+        <div class="hint-block">
+          Примеры: <code>192.168.1.10</code> — один хост; <code>192.168.1.0/24</code> — вся подсеть;
+          <code>192.168.1.10-30</code> — диапазон адресов; <code>opc.tcp://host:4840/path</code> — конкретный endpoint.
+        </div>
+        <div id="scan-results"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2>Подключение к OPC UA серверу</h2>
+          <span class="hint" id="opc-saved-hint"></span>
+        </div>
+        <div class="form-grid">
+          <label class="span-2">Адрес сервера (endpoint)
+            <input type="text" id="opc-endpoint" placeholder="opc.tcp://192.168.1.10:4840" autocomplete="off" spellcheck="false">
+          </label>
+          <label>Политика безопасности
+            <select id="opc-policy"></select>
+          </label>
+          <label>Режим безопасности
+            <select id="opc-mode"></select>
+          </label>
+          <label>Пользователь
+            <input type="text" id="opc-username" placeholder="пусто — анонимно" autocomplete="off">
+          </label>
+          <label>Пароль
+            <div class="input-with-btn">
+              <input type="password" id="opc-password" placeholder="не задан" autocomplete="new-password">
+              <button type="button" class="btn btn-small" id="btn-clear-password" title="Удалить сохранённый пароль">Очистить</button>
+            </div>
+            <span class="hint" id="opc-password-hint"></span>
+          </label>
+          <label>Таймаут подключения, с
+            <input type="number" id="opc-timeout" min="0.5" max="300" step="0.5" value="10">
+          </label>
+          <label>Интервал публикации, мс
+            <input type="number" id="opc-pub" min="50" max="60000" step="50" value="250">
+          </label>
+          <label>Интервал опроса (sampling), мс
+            <input type="number" id="opc-samp" min="0" max="60000" step="50" value="250">
+          </label>
+          <label>Размер очереди подписки
+            <input type="number" id="opc-queue" min="1" max="1000" step="1" value="10">
+          </label>
+        </div>
+        <div class="btn-row">
+          <button id="btn-opc-test" class="btn">Проверить подключение</button>
+          <button id="btn-opc-probe" class="btn">Получить endpoints</button>
+          <button id="btn-opc-save" class="btn btn-primary">Сохранить настройки OPC</button>
+        </div>
+        <div id="opc-test-result"></div>
+        <div id="opc-probe-result"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- =============================================================== ТЕГИ -->
+  <section id="tab-tags" class="tab">
+    <div class="card">
+      <div class="card-head">
+        <h2>Дерево узлов OPC UA</h2>
+        <span class="hint">Используются настройки подключения со вкладки «Серверы» (сохранённые или введённые в форме)</span>
+      </div>
+      <div class="toolbar">
+        <button id="btn-browse-up" class="btn btn-small" disabled>↑ Наверх</button>
+        <button id="btn-browse-refresh" class="btn btn-small">⟳ Обновить</button>
+        <span class="breadcrumb" id="tags-path">Objects</span>
+        <span class="spacer"></span>
+        <button id="btn-read-values" class="btn btn-small">Прочитать значения</button>
+      </div>
+      <div id="tags-status" class="hint-block hidden"></div>
+      <div class="table-wrap">
+        <table class="data-table" id="tags-table">
+          <thead>
+            <tr>
+              <th>Имя</th>
+              <th>NodeId</th>
+              <th>Тип OPC UA</th>
+              <th>Тип регистров</th>
+              <th>Значение</th>
+              <th>Качество</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody id="tags-tbody">
+            <tr><td colspan="7" class="empty">Нажмите «Обновить», чтобы загрузить корневой список узлов (Objects).</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="hint-block">
+        Нажмите на папку, чтобы открыть её. Кнопка «+ В карту» добавляет переменную в карту регистров
+        (адрес назначается вручную или автоматически на вкладке «Карта регистров»).
+        Для чтения значений используется отдельное подключение, поэтому шлюз может быть остановлен.
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================================================== КАРТА РЕГИСТРОВ -->
+  <section id="tab-map" class="tab">
+    <div class="card">
+      <div class="card-head">
+        <h2>Карта регистров Modbus</h2>
+        <span class="hint" id="map-dirty-hint"></span>
+      </div>
+      <div class="toolbar wrap">
+        <button id="btn-map-save" class="btn btn-primary">💾 Сохранить карту</button>
+        <button id="btn-map-revert" class="btn">Отменить изменения</button>
+        <span class="sep"></span>
+        <label class="check"><input type="checkbox" id="map-align" checked> Выравнивать по 2/4 регистра</label>
+        <button id="btn-map-auto" class="btn" title="Назначить адреса только тегам без адреса">Авторазмещение</button>
+        <button id="btn-map-repack" class="btn" title="Переназначить адреса всем тегам плотно, без «дыр»">Перепаковать всё</button>
+        <span class="sep"></span>
+        <button id="btn-map-add" class="btn">＋ Добавить тег</button>
+        <button id="btn-map-import" class="btn" title="Импорт из CSV (разделитель ; или ,)">Импорт CSV</button>
+        <input type="file" id="map-import-file" accept=".csv,text/csv" class="hidden">
+        <a class="btn" href="/api/map/export?format=csv" download>Экспорт CSV</a>
+        <a class="btn" href="/api/map/export?format=xlsx" download>Экспорт XLSX</a>
+      </div>
+      <div id="map-stats" class="stats-row"></div>
+      <div id="map-import-errors" class="banner hidden"></div>
+      <div class="table-wrap">
+        <table class="data-table map-table" id="map-table">
+          <thead>
+            <tr>
+              <th title="Тег активен">Вкл</th>
+              <th>Название</th>
+              <th>NodeId</th>
+              <th>Область</th>
+              <th title="Адрес регистра с нуля (0 = 40001 / 30001)">Адрес</th>
+              <th>Ссылка</th>
+              <th>Тип данных</th>
+              <th title="Число регистров для строки">Длина</th>
+              <th title="Порядок байт ABCD / CDAB / BADC / DCBA">Порядок слов</th>
+              <th>Рег.</th>
+              <th title="Значение = сырое OPC × Коэффициент + Смещение (масштабирование перед записью в регистры)">Коэфф. ×</th>
+              <th>Смещ. +</th>
+              <th title="Что записать в регистры при ошибке/плохом качестве">При ошибке</th>
+              <th>Значение ошибки</th>
+              <th title="Зона нечувствительности в масштабированных единицах (сырое × Коэфф. + Смещение)">Зона нечувств.</th>
+              <th>Комментарий</th>
+              <th>Статус</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody id="map-tbody"></tbody>
+        </table>
+      </div>
+      <div id="map-issues" class="issues"></div>
+      <div class="hint-block">
+        Формула масштабирования: <code>значение = сырое OPC × Коэфф. + Смещение</code>. В регистры пишется
+        <code>round(значение)</code> для целых типов (с ограничением диапазона типа) или само значение для float/double.
+        Зона нечувствительности задаётся в этих же масштабированных единицах.
+        Ссылка <code>4xxxx</code> — Holding Register, <code>3xxxx</code> — Input Register (адрес 0 → 40001 / 30001).
+        Изменения карты применяются «на лету», без перезапуска Modbus-порта; теги с конфликтами адресов не записываются.
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================================================== ПОРТ И SLAVE -->
+  <section id="tab-port" class="tab">
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-head">
+          <h2>Последовательный порт (Modbus RTU slave)</h2>
+          <span class="hint">RS-485 / RS-232, физический COM-порт</span>
+        </div>
+        <div class="form-grid">
+          <label class="span-2">COM-порт
+            <div class="input-with-btn">
+              <input type="text" id="serial-port" list="dl-ports" placeholder="COM3" autocomplete="off" spellcheck="false">
+              <button type="button" class="btn btn-small" id="btn-refresh-ports">⟳ Обновить список</button>
+            </div>
+            <span class="hint" id="ports-hint"></span>
+          </label>
+          <label>Скорость (бод)
+            <input type="number" id="serial-baudrate" list="dl-baud" min="50" max="4000000" step="1">
+          </label>
+          <label>Биты данных
+            <select id="serial-bytesize">
+              <option value="8">8</option><option value="7">7</option>
+              <option value="6">6</option><option value="5">5</option>
+            </select>
+          </label>
+          <label>Чётность
+            <select id="serial-parity">
+              <option value="N">N — нет</option>
+              <option value="E">E — чётная (Even)</option>
+              <option value="O">O — нечётная (Odd)</option>
+              <option value="M">M — Mark</option>
+              <option value="S">S — Space</option>
+            </select>
+          </label>
+          <label>Стоп-биты
+            <select id="serial-stopbits">
+              <option value="1">1</option><option value="1.5">1.5</option><option value="2">2</option>
+            </select>
+          </label>
+          <label>Таймаут чтения, с
+            <input type="number" id="serial-timeout" min="0.01" max="10" step="0.01">
+          </label>
+        </div>
+        <div class="hint-block">
+          Пример: <code>9600 8N1</code> — 9600 бод, 8 бит данных, без чётности, 1 стоп-бит.
+          Для проверки без COM-порта можно указать виртуальный порт <code>socket://127.0.0.1:5020</code>
+          (pymodbus откроет TCP-сервер с RTU-фреймером).
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2>Slave-устройство Modbus</h2>
+          <span class="hint">один slave, Holding + Input Registers, без coils</span>
+        </div>
+        <div class="form-grid">
+          <label>Адрес slave (unit id)
+            <input type="number" id="slave-unit" min="1" max="247" step="1">
+          </label>
+          <label>Размер Holding Registers (4xxxx)
+            <input type="number" id="slave-holding" min="1" max="65535" step="1">
+          </label>
+          <label>Размер Input Registers (3xxxx)
+            <input type="number" id="slave-input" min="1" max="65535" step="1">
+          </label>
+        </div>
+        <div class="btn-row">
+          <button id="btn-port-save" class="btn btn-primary">Сохранить порт и slave</button>
+        </div>
+        <div id="port-saved-summary" class="hint-block"></div>
+        <div class="hint-block">
+          Поддерживаемые функции Modbus: <code>03</code> (чтение Holding), <code>04</code> (чтение Input),
+          <code>06/16</code> для записи отклоняются с исключением <code>01 ILLEGAL FUNCTION</code> —
+          шлюз работает только на чтение OPC UA → Modbus.
+          Изменение параметров порта или slave при работающем шлюзе приводит к его автоматическому перезапуску.
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================================================ МОНИТОР -->
+  <section id="tab-monitor" class="tab">
+    <div class="cards-row">
+      <div class="stat-card">
+        <div class="stat-label">Шлюз</div>
+        <div class="stat-value"><span class="badge" id="mon-state">—</span></div>
+        <div class="stat-sub" id="mon-uptime">—</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">OPC UA</div>
+        <div class="stat-value"><span class="badge" id="mon-opc">—</span></div>
+        <div class="stat-sub mono" id="mon-endpoint">—</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Modbus RTU slave</div>
+        <div class="stat-value"><span class="badge" id="mon-modbus">—</span></div>
+        <div class="stat-sub mono" id="mon-serial">—</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Теги</div>
+        <div class="stat-value" id="mon-tags-count">—</div>
+        <div class="stat-sub" id="mon-nodes-count">—</div>
+      </div>
+    </div>
+    <div id="mon-errors" class="banner hidden"></div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2>Значения тегов (в реальном времени)</h2>
+        <span class="hint">обновляются по WebSocket при изменениях на OPC UA сервере</span>
+      </div>
+      <div class="table-wrap">
+        <table class="data-table" id="mon-tags-table">
+          <thead>
+            <tr>
+              <th>Статус</th>
+              <th>Название</th>
+              <th>Регистр</th>
+              <th>Тип</th>
+              <th title="Сырое значение OPC × Коэффициент + Смещение">Масштаб. значение</th>
+              <th>Сырое OPC</th>
+              <th>Регистры (hex)</th>
+              <th>Обновлено</th>
+              <th>Ошибка</th>
+            </tr>
+          </thead>
+          <tbody id="mon-tags-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2>Регистры Modbus</h2>
+        <span class="hint" id="mon-reg-hint"></span>
+      </div>
+      <div class="toolbar wrap">
+        <label class="inline">Область
+          <select id="reg-area">
+            <option value="holding">Holding Registers (4xxxx, FC 03)</option>
+            <option value="input">Input Registers (3xxxx, FC 04)</option>
+          </select>
+        </label>
+        <label class="inline">Начальный адрес
+          <input type="number" id="reg-start" value="0" min="0" max="65535" step="1" class="w-90">
+        </label>
+        <label class="inline">Количество
+          <select id="reg-count">
+            <option value="16">16</option>
+            <option value="32" selected>32</option>
+            <option value="64">64</option>
+            <option value="125">125</option>
+          </select>
+        </label>
+        <button id="btn-reg-refresh" class="btn btn-small">⟳ Обновить</button>
+        <span class="hint">обновление раз в секунду, пока открыта вкладка</span>
+      </div>
+      <div id="reg-grid" class="reg-grid"></div>
+    </div>
+  </section>
+
+  <!-- ============================================================ СИСТЕМА -->
+  <section id="tab-system" class="tab">
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-head"><h2>Веб-сервер шлюза</h2></div>
+        <div class="form-grid">
+          <label>Адрес прослушивания
+            <input type="text" id="web-host" placeholder="127.0.0.1" spellcheck="false">
+          </label>
+          <label>Порт
+            <input type="number" id="web-port" min="1" max="65535" step="1">
+          </label>
+        </div>
+        <div class="btn-row">
+          <button id="btn-web-save" class="btn btn-primary">Сохранить</button>
+        </div>
+        <div class="hint-block">
+          <code>127.0.0.1</code> — интерфейс доступен только с этого компьютера.
+          Укажите <code>0.0.0.0</code>, чтобы открыть доступ из локальной сети (без пароля — используйте осознанно).
+          Новый адрес/порт начнёт действовать после перезапуска шлюза (службы).
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h2>Общие параметры</h2></div>
+        <div class="form-grid">
+          <label class="check span-2"><input type="checkbox" id="general-autostart"> Автоматически запускать шлюз при старте веб-сервера / службы</label>
+          <label>Уровень логирования
+            <select id="general-log-level">
+              <option value="DEBUG">DEBUG</option>
+              <option value="INFO">INFO</option>
+              <option value="WARNING">WARNING</option>
+              <option value="ERROR">ERROR</option>
+            </select>
+          </label>
+        </div>
+        <div class="btn-row">
+          <button id="btn-general-save" class="btn btn-primary">Сохранить</button>
+        </div>
+        <div class="hint-block">Логи пишутся в файл с ротацией (2 МБ × 5 файлов) в каталог <code id="sys-log-dir">—</code>.</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h2>Расположение файлов и служба Windows</h2></div>
+      <table class="kv-table">
+        <tr><td>Конфигурация</td><td><code id="sys-config-path">—</code></td></tr>
+        <tr><td>Каталог данных</td><td><code id="sys-data-path">—</code></td></tr>
+        <tr><td>Логи</td><td><code id="sys-logs-path">—</code></td></tr>
+        <tr><td>Сертификаты OPC UA</td><td><code id="sys-certs-path">—</code></td></tr>
+        <tr><td>Версия</td><td><span id="sys-version">—</span></td></tr>
+        <tr><td>Служба Windows</td><td><code>OpcUaModbusGateway</code> — установка скриптом <code>scripts\install-service.ps1</code> (запуск от имени администратора), удаление — <code>scripts\uninstall-service.ps1</code></td></tr>
+      </table>
+      <div class="hint-block">
+        Пароль OPC UA хранится в <code>config.json</code> только в зашифрованном виде (Windows DPAPI,
+        привязан к учётной записи, под которой работает шлюз). Открытый текст пароля в файл и в API не попадает.
+      </div>
+    </div>
+  </section>
+</main>
+
+<datalist id="dl-ports"></datalist>
+<datalist id="dl-baud">
+  <option value="1200"></option><option value="2400"></option><option value="4800"></option>
+  <option value="9600"></option><option value="14400"></option><option value="19200"></option>
+  <option value="38400"></option><option value="57600"></option><option value="115200"></option>
+  <option value="230400"></option>
+</datalist>
+
+<div id="toasts" aria-live="polite"></div>
+
+<script src="/static/app.js"></script>
+<script src="/static/app-opc.js"></script>
+<script src="/static/app-map.js"></script>
+<script src="/static/app-monitor.js"></script>
+</body>
+</html>
