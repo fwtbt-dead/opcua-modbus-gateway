@@ -328,8 +328,10 @@ typedef interface IOPCGroupStateMgt2 IOPCGroupStateMgt2;
 extern "C"{
 #endif 
 
-void * __RPC_USER MIDL_user_allocate(SIZE_T);
-void __RPC_USER MIDL_user_free( void * ); 
+#ifndef __MIDL_user_allocate_free_DEFINED__
+void * __RPC_USER MIDL_user_allocate(size_t);
+void __RPC_USER MIDL_user_free( void * );
+#endif 
 
 #ifndef __CATID_OPCDAServer10_INTERFACE_DEFINED__
 #define __CATID_OPCDAServer10_INTERFACE_DEFINED__
