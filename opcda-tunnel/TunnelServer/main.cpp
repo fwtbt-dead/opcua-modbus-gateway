@@ -46,6 +46,7 @@ static bool g_consoleMode = true;
 static volatile LONG g_stop = 0;
 static SOCKET g_activeSocket = INVALID_SOCKET;
 static volatile LONG g_clientSubscribed = 0;
+static volatile LONG g_subscriptionGeneration = 0;
 
 static SERVICE_STATUS_HANDLE g_statusHandle = NULL;
 static SERVICE_STATUS g_serviceStatus;
@@ -338,6 +339,26 @@ static bool SendToClient(unsigned char msgType, const TunnelBytes& payload,
          InterlockedCompareExchange((volatile LONG*)&g_clientSubscribed, 1, 1) != 0))
     {
         result = TunnelSendFrame(g_activeSocket, msgType, payload, &g_stop);
+        if (!result)
+        {
+            shutdown(g_activeSocket, SD_BOTH);
+        }
+    }
+    LeaveCriticalSection(&g_socketLock);
+    return result;
+}
+
+/* Отправка данных подписки с проверкой поколения: кадр, построенный
+   callback-ом старой подписки, не должен попасть в новое соединение. */
+static bool SendDataChange(const TunnelBytes& payload, LONG generation)
+{
+    bool result = false;
+    EnterCriticalSection(&g_socketLock);
+    if (g_activeSocket != INVALID_SOCKET &&
+        InterlockedCompareExchange((volatile LONG*)&g_clientSubscribed, 1, 1) != 0 &&
+        InterlockedCompareExchange((volatile LONG*)&g_subscriptionGeneration, 0, 0) == generation)
+    {
+        result = TunnelSendFrame(g_activeSocket, MSG_DATA_CHANGE, payload, &g_stop);
         if (!result)
         {
             shutdown(g_activeSocket, SD_BOTH);
@@ -1146,6 +1167,9 @@ void OpcEngine::OnDataChange(DWORD dwCount, OPCHANDLE* phClientItems,
         return;
     }
 
+    LONG generation = InterlockedCompareExchange(
+        (volatile LONG*)&g_subscriptionGeneration, 0, 0);
+
     TunnelWriter writer;
     writer.WriteUInt32((unsigned int)dwCount);
 
@@ -1184,7 +1208,7 @@ void OpcEngine::OnDataChange(DWORD dwCount, OPCHANDLE* phClientItems,
         writer.WriteFileTime(timestamp);
     }
 
-    SendToClient(MSG_DATA_CHANGE, writer.Data(), true);
+    SendDataChange(writer.Data(), generation);
 }
 
 static bool ParseWriteRequest(const TunnelBytes& payload,
@@ -1367,6 +1391,7 @@ static int RunServer(bool serviceMode)
 
         EnterCriticalSection(&g_socketLock);
         g_activeSocket = client;
+        InterlockedIncrement((volatile LONG*)&g_subscriptionGeneration);
         InterlockedExchange((volatile LONG*)&g_clientSubscribed, 0);
         LeaveCriticalSection(&g_socketLock);
 
@@ -1430,6 +1455,7 @@ static int RunServer(bool serviceMode)
                     LogMessage(LOG_WARN, "Malformed subscribe request");
                     break;
                 }
+                InterlockedIncrement((volatile LONG*)&g_subscriptionGeneration);
                 InterlockedExchange((volatile LONG*)&g_clientSubscribed, 0);
                 if (engine.Subscribe(tags))
                 {
@@ -1475,6 +1501,7 @@ static int RunServer(bool serviceMode)
         }
 
         EnterCriticalSection(&g_socketLock);
+        InterlockedIncrement((volatile LONG*)&g_subscriptionGeneration);
         InterlockedExchange((volatile LONG*)&g_clientSubscribed, 0);
         SOCKET socketToClose = g_activeSocket;
         g_activeSocket = INVALID_SOCKET;
@@ -1498,6 +1525,7 @@ static int RunServer(bool serviceMode)
         closesocket(g_activeSocket);
         g_activeSocket = INVALID_SOCKET;
     }
+    InterlockedIncrement((volatile LONG*)&g_subscriptionGeneration);
     InterlockedExchange((volatile LONG*)&g_clientSubscribed, 0);
     LeaveCriticalSection(&g_socketLock);
 

@@ -17,3 +17,6 @@ Thumbs.db
 Desktop.ini
 *.swp
 opcda-gateway/
+
+# локальные артефакты сборки opcda-tunnel
+opcda-tunnel/build_local/
