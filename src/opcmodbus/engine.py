@@ -16,8 +16,8 @@ from asyncua import ua
 
 from .config import AppConfig
 from .mapping.allocator import validate_mappings
-from .mapping.codec import CodecError, encode_engineering
-from .mapping.model import DataType, OnError, TagMapping
+from .mapping.codec import CodecError, encode_engineering, encode_invalid
+from .mapping.model import DataType, TagMapping
 from .modbus.slave import ModbusSlaveError, ModbusSlaveRunner
 from .opc.client import OpcSession, jsonable
 
@@ -47,8 +47,9 @@ def _short(exc: BaseException) -> str:
 @dataclass
 class TagState:
     uid: str
-    # waiting | good | bad | error | stale | disabled | unallocated | conflict | stopped
+    # waiting | good | uncertain | bad | error | stale | disabled | unallocated | conflict | stopped
     status: str = "waiting"
+    accepted: bool = False
     raw: Any = None
     value: Any = None
     registers: list[int] | None = None
@@ -60,6 +61,7 @@ class TagState:
         return {
             "uid": self.uid,
             "status": self.status,
+            "accepted": self.accepted,
             "raw": self.raw,
             "value": self.value,
             "registers": self.registers,
@@ -67,6 +69,30 @@ class TagState:
             "updated": _iso(self.updated),
             "source_ts": self.source_ts,
         }
+
+
+def _status_quality(status) -> tuple[str, str]:
+    """Вернуть (good|uncertain|bad, имя статуса) для StatusCode OPC UA."""
+    if status is None:
+        return "good", "Good"
+    name = getattr(status, "name", None) or str(status)
+    is_good = getattr(status, "is_good", None)
+    if callable(is_good) and is_good():
+        return "good", name
+    is_uncertain = getattr(status, "is_uncertain", None)
+    if callable(is_uncertain) and is_uncertain():
+        return "uncertain", name
+    value = getattr(status, "value", None)
+    if isinstance(value, int):
+        severity = value & 0xC0000000
+        if severity == 0x00000000:
+            return "good", name
+        if severity == 0x40000000:
+            return "uncertain", name
+        return "bad", name
+    if str(name).lower().startswith("uncertain"):
+        return "uncertain", name
+    return "bad", name
 
 
 class _SubscriptionHandler:
@@ -78,11 +104,15 @@ class _SubscriptionHandler:
             nid = node.nodeid.to_string()
             dv = data.monitored_item.Value
             status = getattr(dv, "StatusCode", None)
-            good = bool(status is None or status.is_good())
-            status_name = status.name if status is not None else "Good"
+            quality, status_name = _status_quality(status)
             src_ts = getattr(dv, "SourceTimestamp", None)
             self.engine.on_opc_value(
-                nid, val, good, status_name, src_ts.isoformat() if src_ts else None
+                nid,
+                val,
+                quality == "good",
+                status_name,
+                src_ts.isoformat() if src_ts else None,
+                quality=quality,
             )
         except Exception:
             log.exception("Ошибка обработки уведомления OPC UA")
@@ -175,6 +205,7 @@ class BridgeEngine:
         cfg = self.config
         return {
             "state": self.state,
+            "quality_mode": cfg.quality_mode,
             "opc": self.opc_status,
             "modbus": self.modbus_status,
             "last_error": self.last_error,
@@ -273,8 +304,10 @@ class BridgeEngine:
         new_cfg = new_cfg.model_copy(deep=True)
         async with self._lock:
             old = self.config
-            critical = self._opc_signature(old) != self._opc_signature(new_cfg) or (
-                self._io_signature(old) != self._io_signature(new_cfg)
+            critical = (
+                self._opc_signature(old) != self._opc_signature(new_cfg)
+                or self._io_signature(old) != self._io_signature(new_cfg)
+                or old.quality_mode != new_cfg.quality_mode
             )
             self.config = new_cfg
             if self.state == "running":
@@ -427,41 +460,36 @@ class BridgeEngine:
         )
         return regs, num * m.gain + m.offset
 
-    def _write_error_default(self, m: TagMapping, st: TagState) -> None:
-        """Записать в регистры значение по политике on_error (zero/constant)."""
+    def _quality_accepted(self, quality: str) -> bool:
+        if quality == "good":
+            return True
+        if quality == "uncertain":
+            return self.config.quality_mode == "good_or_uncertain"
+        return False
+
+    def _write_invalid(self, m: TagMapping, st: TagState) -> None:
+        """Записать в регистры тега маркер недостоверного значения."""
+        st.accepted = False
         if self._store is None:
             return
-        regs: list[int] | None = None
-        if m.on_error is OnError.zero:
-            regs = [0] * m.registers
-        elif m.on_error is OnError.constant:
-            try:
-                regs = encode_engineering(
-                    m.error_value, m.datatype, m.word_order, m.length,
-                    gain=m.gain, offset=m.offset,
-                )
-            except CodecError as exc:
-                log.warning("Тег «%s»: error_value не кодируется (%s)", m.title, exc)
-                return
-        if regs is None:
-            return
         try:
+            regs = encode_invalid(m.datatype, m.word_order, m.length)
             self._store.write(m.area.value, m.address, regs)
             st.registers = list(regs)
-        except (IndexError, ValueError) as exc:
-            log.warning("Тег «%s»: не удалось записать значение ошибки: %s", m.title, exc)
+        except (IndexError, ValueError, CodecError) as exc:
+            log.warning("Тег «%s»: не удалось записать маркер недостоверности: %s", m.title, exc)
 
     def _apply_initial_defaults(self) -> None:
         for m in self._active:
             st = self.tag_states.get(m.id)
             if st is not None:
-                self._write_error_default(m, st)
+                self._write_invalid(m, st)
 
     def _apply_error(self, m: TagMapping, st: TagState, message: str, status: str) -> None:
         st.status = status
         st.error = message
         st.updated = time.time()
-        self._write_error_default(m, st)
+        self._write_invalid(m, st)
         self._mark_dirty(m.id)
 
     def on_opc_value(
@@ -471,6 +499,8 @@ class BridgeEngine:
         good: bool = True,
         status_name: str = "Good",
         source_ts: str | None = None,
+        *,
+        quality: str | None = None,
     ) -> None:
         """Обработка уведомления об изменении значения (вызывается из подписки)."""
         if self._store is None:
@@ -478,6 +508,13 @@ class BridgeEngine:
         mappings = self._node_map.get(node_id)
         if not mappings:
             return
+        if quality is None:
+            if good:
+                quality = "good"
+            elif str(status_name).lower().startswith("uncertain"):
+                quality = "uncertain"
+            else:
+                quality = "bad"
         raw = jsonable(val)
         for m in mappings:
             st = self.tag_states.get(m.id)
@@ -485,8 +522,9 @@ class BridgeEngine:
                 continue
             st.raw = raw
             st.source_ts = source_ts
-            if not good:
-                self._apply_error(m, st, f"качество OPC UA: {status_name}", "bad")
+            if not self._quality_accepted(quality):
+                status = "uncertain" if quality == "uncertain" else "bad"
+                self._apply_error(m, st, f"качество OPC UA: {status_name}", status)
                 continue
             try:
                 regs, value = self._encode_value(m, val)
@@ -496,13 +534,15 @@ class BridgeEngine:
             # Зона нечувствительности (deadband) — в инженерных единицах после масштаба
             if (
                 m.deadband > 0
-                and st.status == "good"
+                and st.accepted
                 and st.value is not None
                 and m.datatype not in (DataType.bool, DataType.string)
                 and isinstance(value, (int, float))
                 and isinstance(st.value, (int, float))
                 and abs(float(value) - float(st.value)) < m.deadband
             ):
+                st.status = "good" if quality == "good" else "uncertain"
+                st.error = None
                 self._mark_dirty(m.id)  # raw/время обновлены, регистры не меняем
                 continue
             try:
@@ -510,7 +550,8 @@ class BridgeEngine:
             except (IndexError, ValueError) as exc:
                 self._apply_error(m, st, f"ошибка записи регистров: {exc}", "error")
                 continue
-            st.status = "good"
+            st.status = "good" if quality == "good" else "uncertain"
+            st.accepted = True
             st.value = value
             st.registers = regs
             st.error = None
@@ -599,9 +640,12 @@ class BridgeEngine:
                 pass
 
     def _mark_connection_lost(self) -> None:
-        for st in self.tag_states.values():
-            if st.status == "good":
+        for m in self._active:
+            st = self.tag_states.get(m.id)
+            if st is not None and st.status in ("good", "uncertain"):
                 st.status = "stale"
+                st.error = "потеряна связь с OPC UA"
+                self._write_invalid(m, st)
                 self._mark_dirty(st.uid)
 
     async def _drop_subscription_locked(self) -> None:
@@ -670,22 +714,25 @@ class BridgeEngine:
         for m in self._active:
             st = self.tag_states[m.id]
             prev = old_states.get(m.id)
-            if prev is None or prev.status in ("waiting", "stale", "stopped", "disabled", "unallocated", "conflict"):
-                self._write_error_default(m, st)
+            accepted_prev = prev is not None and (
+                prev.status == "good"
+                or (prev.status == "uncertain" and self._quality_accepted("uncertain"))
+            )
+            if not accepted_prev:
+                if prev is not None and prev.status in ("bad", "uncertain", "error"):
+                    st.status, st.error = prev.status, prev.error
+                self._write_invalid(m, st)
                 continue
             st.raw, st.value = prev.raw, prev.value
             st.source_ts, st.updated = prev.source_ts, prev.updated
-            if prev.status == "good":
-                try:
-                    regs, value = self._encode_value(m, prev.raw if prev.raw is not None else prev.value)
-                    store.write(m.area.value, m.address, regs)
-                    st.registers, st.value = regs, value
-                    st.status, st.error = "good", None
-                except (CodecError, IndexError, ValueError) as exc:
-                    self._apply_error(m, st, str(exc), "error")
-            else:  # bad / error — переприменяем политику ошибки
-                st.status, st.error = prev.status, prev.error
-                self._write_error_default(m, st)
+            try:
+                regs, value = self._encode_value(m, prev.raw if prev.raw is not None else prev.value)
+                store.write(m.area.value, m.address, regs)
+                st.registers, st.value = regs, value
+                st.status = "good" if prev.status == "good" else "uncertain"
+                st.accepted, st.error = True, None
+            except (CodecError, IndexError, ValueError) as exc:
+                self._apply_error(m, st, str(exc), "error")
 
         if can_resubscribe:
             try:

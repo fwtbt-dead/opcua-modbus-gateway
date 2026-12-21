@@ -148,6 +148,7 @@ class Gateway:
             or old.serial.model_dump_json() != new.serial.model_dump_json()
             or old.slave.model_dump_json() != new.slave.model_dump_json()
             or old.register_map != new.register_map
+            or old.quality_mode != new.quality_mode
         )
 
     async def save_and_apply(self, new_cfg: AppConfig) -> None:

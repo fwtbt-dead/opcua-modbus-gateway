@@ -167,6 +167,32 @@ def encode_engineering(
     return regs
 
 
+def encode_invalid(
+    datatype: DataType,
+    word_order: WordOrder = WordOrder.ABCD,
+    length: int = 1,
+) -> list[int]:
+    """Закодировать маркер недостоверного значения для типа данных.
+
+    Для float/double это +Inf (значение выше максимального конечного),
+    для целых типов — максимальное представимое значение (выше него в
+    регистре места нет), для bool — 0xFFFF (не 0/1), для string — все
+    регистры 0xFFFF. Маркер кодируется с тем же порядком слов, что и
+    обычные значения, чтобы мастер декодировал его как +Inf / максимум.
+    """
+    if datatype is DataType.bool:
+        return [0xFFFF]
+    if datatype is DataType.string:
+        return [0xFFFF] * max(1, int(length))
+    if datatype in _FLOAT_FMT:
+        raw = struct.pack(_FLOAT_FMT[datatype], math.inf)
+    elif datatype in _INT_BOUNDS:
+        raw = struct.pack(_INT_BOUNDS[datatype][2], _INT_BOUNDS[datatype][1])
+    else:  # pragma: no cover - защита от расширения enum без кодера
+        raise CodecError(f"Неподдерживаемый тип: {datatype}")
+    return _bytes_to_registers(_permute(raw, word_order))
+
+
 def decode_registers(
     regs: list[int],
     datatype: DataType,

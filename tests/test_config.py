@@ -29,6 +29,12 @@ class TestModels:
         assert cfg.transport.host == "0.0.0.0"
         assert cfg.transport.port == 502
         assert cfg.transport.is_tcp is False
+        assert cfg.quality_mode == "good_only"
+
+    def test_quality_mode_validation(self):
+        assert AppConfig(quality_mode="good_or_uncertain").quality_mode == "good_or_uncertain"
+        with pytest.raises(ValidationError):
+            AppConfig(quality_mode="uncertain_only")
 
     @pytest.mark.parametrize("policy,mode", [("Basic256Sha256", "None"), ("None", "Sign"), ("None", "SignAndEncrypt")])
     def test_bad_security_combos(self, policy, mode):
@@ -79,7 +85,9 @@ class TestModels:
         store = ConfigStore(path)
         assert store.config.transport.mode == "rtu"
         assert store.config.serial.port == "COM4"
+        assert store.config.quality_mode == "good_only"
         assert config_from_file_data({"serial": {"port": "COM5"}}).transport.mode == "rtu"
+        assert config_from_file_data({"serial": {"port": "COM5"}}).quality_mode == "good_only"
 
     def test_tag_validation(self):
         with pytest.raises(ValidationError):
@@ -133,6 +141,7 @@ class TestConfigStore:
         cfg.slave.unit_id = 7
         cfg.serial.port = "COM5"
         cfg.opc.password = "pw"
+        cfg.quality_mode = "good_or_uncertain"
         cfg.register_map.append(
             TagMapping(node_id="ns=2;s=Temp", name="Температура", datatype=DataType.float,
                        word_order="CDAB", area=Area.input, address=10, gain=0.1)
@@ -145,6 +154,7 @@ class TestConfigStore:
         assert store2.config.slave.unit_id == 7
         assert store2.config.serial.port == "COM5"
         assert store2.config.opc.password == "pw"
+        assert store2.config.quality_mode == "good_or_uncertain"
         m = store2.config.register_map[0]
         assert m.name == "Температура"
         assert m.address == 10

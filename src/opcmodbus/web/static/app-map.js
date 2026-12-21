@@ -14,6 +14,40 @@ function modbusRef(m) {
 
 function mapTitle(m) { return m.name || m.node_id || 'Без имени'; }
 
+const QUALITY_MODES = {
+  good_only: 'только Good (Uncertain и Bad → маркер)',
+  good_or_uncertain: 'Good и Uncertain (Bad → маркер)',
+};
+
+function fillQualityForm() {
+  const mode = (S.config && S.config.quality_mode) || 'good_only';
+  const sel = $('#quality-mode');
+  if (sel) sel.value = mode;
+  const hint = $('#quality-saved-hint');
+  if (hint) hint.textContent = 'Текущий режим: ' + (QUALITY_MODES[mode] || mode);
+}
+
+async function saveQualityMode() {
+  const btn = $('#btn-quality-save');
+  btn.disabled = true;
+  try {
+    const r = await api('/api/config', {
+      method: 'PUT',
+      body: { quality_mode: $('#quality-mode').value },
+    });
+    S.config = r.config;
+    S.status = r.engine;
+    fillQualityForm();
+    renderHeader();
+    toast(r.message, 'ok');
+    refreshStatus();
+  } catch (e) {
+    toast('Ошибка сохранения политики качества: ' + e.message, 'error', 8000);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 function areaSizes() {
   const sl = (S.config && S.config.slave) || {};
   return { holding: Number(sl.holding_size) || 1000, input: Number(sl.input_size) || 1000 };
@@ -107,7 +141,6 @@ function renderMapStats() {
 
 function mapRowHtml(m) {
   const isStr = m.datatype === 'string';
-  const errConst = m.on_error === 'constant';
   const addrVal = (m.address === null || m.address === undefined) ? '' : esc(m.address);
   return `<tr data-id="${esc(m.id)}" class="${m.enabled ? '' : 'row-off'}">
     <td><input type="checkbox" data-field="enabled" ${m.enabled ? 'checked' : ''} title="Тег активен"></td>
@@ -124,8 +157,6 @@ function mapRowHtml(m) {
     <td class="c-num" data-derived="regs"></td>
     <td><input type="number" class="sm" data-field="gain" step="any" value="${esc(m.gain)}" title="Инженерное = сырое × Коэфф. + Смещение"></td>
     <td><input type="number" class="sm" data-field="offset" step="any" value="${esc(m.offset)}"></td>
-    <td><select class="onerr" data-field="on_error">${optionsHtml(ONERR, m.on_error)}</select></td>
-    <td><input type="number" class="sm" data-field="error_value" step="any" value="${esc(m.error_value)}" ${errConst ? '' : 'disabled'} title="Значение в инженерных единицах при on_error = constant"></td>
     <td><input type="number" class="sm" data-field="deadband" min="0" step="any" value="${esc(m.deadband)}" title="Не обновлять регистры, пока изменение меньше этой величины (инженерные ед.)"></td>
     <td><input type="text" class="md" data-field="comment" value="${esc(m.comment)}"></td>
     <td data-derived="status" data-uid="${esc(m.id)}"></td>
@@ -137,7 +168,7 @@ function mapRowHtml(m) {
 function renderMapTable() {
   const tb = $('#map-tbody');
   if (!S.draft.length) {
-    tb.innerHTML = '<tr><td colspan="18" class="empty">Карта пуста. Добавьте теги на вкладке «Теги» (кнопка «＋ В карту»), нажмите «＋ Добавить тег» или импортируйте CSV.</td></tr>';
+    tb.innerHTML = '<tr><td colspan="16" class="empty">Карта пуста. Добавьте теги на вкладке «Теги» (кнопка «＋ В карту»), нажмите «＋ Добавить тег» или импортируйте CSV.</td></tr>';
   } else {
     tb.innerHTML = S.draft.map(mapRowHtml).join('');
   }
@@ -221,8 +252,8 @@ function onMapFieldChange(e) {
   m[field] = value;
   S.mapDirty = true;
 
-  if (tag === 'select' && (field === 'datatype' || field === 'on_error')) {
-    // меняется набор полей строки (длина для string, error_value для constant)
+  if (tag === 'select' && field === 'datatype') {
+    // меняется набор полей строки (длина для string)
     renderMapTable();
   } else if (tag === 'select' && field === 'area') {
     // пересечения считаются внутри области — перерисовываем всю таблицу, чтобы не сбить фокус с других полей
@@ -374,6 +405,7 @@ function bindMapEvents() {
   tbody.addEventListener('change', onMapFieldChange);
   tbody.addEventListener('click', onMapRowClick);
   $('#btn-map-save').addEventListener('click', saveMap);
+  $('#btn-quality-save').addEventListener('click', saveQualityMode);
   $('#btn-map-revert').addEventListener('click', revertMap);
   $('#btn-map-auto').addEventListener('click', () => autoAllocate(false));
   $('#btn-map-repack').addEventListener('click', () => autoAllocate(true));

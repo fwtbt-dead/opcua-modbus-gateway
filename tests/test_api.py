@@ -136,6 +136,24 @@ async def test_config_validation_errors(api):
     assert gw.store.config.slave.unit_id == 1
 
 
+async def test_quality_mode_config_update(api):
+    gw, client, app = api
+    assert (await client.get("/api/config")).json()["quality_mode"] == "good_only"
+    r = await client.put("/api/config", json={"quality_mode": "good_or_uncertain"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["config"]["quality_mode"] == "good_or_uncertain"
+    assert body["engine"]["quality_mode"] == "good_or_uncertain"
+    assert gw.store.config.quality_mode == "good_or_uncertain"
+    assert gw.engine.config.quality_mode == "good_or_uncertain"
+    on_disk = json.loads(gw.config_path.read_text(encoding="utf-8"))
+    assert on_disk["quality_mode"] == "good_or_uncertain"
+
+    r = await client.put("/api/config", json={"quality_mode": "bad_mode"})
+    assert r.status_code == 422
+    assert gw.store.config.quality_mode == "good_or_uncertain"
+
+
 async def test_transport_config_and_status(api):
     gw, client, app = api
     r = await client.put(

@@ -164,6 +164,32 @@
   <section id="tab-map" class="tab">
     <div class="card">
       <div class="card-head">
+        <h2>Качество OPC UA (глобально для всех тегов)</h2>
+        <span class="hint" id="quality-saved-hint"></span>
+      </div>
+      <div class="form-grid">
+        <label class="span-2">Передавать значение в регистры Modbus
+          <select id="quality-mode">
+            <option value="good_only">Только при статусе Good (Uncertain и Bad → маркер недостоверности)</option>
+            <option value="good_or_uncertain">При Good и Uncertain (Bad → маркер недостоверности)</option>
+          </select>
+        </label>
+      </div>
+      <div class="btn-row">
+        <button id="btn-quality-save" class="btn btn-primary">Сохранить политику качества</button>
+      </div>
+      <div class="hint-block">
+        Если качество OPC UA не принимается, в регистры тега записывается маркер недостоверности:
+        <code>float</code>/<code>double</code> — <code>+Inf</code>; <code>int16</code>/<code>int32</code>/<code>int64</code> — максимум типа
+        (<code>0x7FFF</code> / <code>0x7FFFFFFF</code> / <code>0x7FFFFFFFFFFFFFFF</code>); <code>uint16</code>/<code>uint32</code>/<code>uint64</code> —
+        все единицы; <code>bool</code> — <code>0xFFFF</code>; <code>string</code> — все регистры <code>0xFFFF</code>.
+        Для целых типов значение выше максимума в регистр не помещается, поэтому зарезервирован сам максимум.
+        Маркер записывается также при старте/ожидании данных, ошибке преобразования и потере связи.
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
         <h2>Карта регистров Modbus</h2>
         <span class="hint" id="map-dirty-hint"></span>
       </div>
@@ -199,8 +225,6 @@
               <th>Рег.</th>
               <th title="Значение = сырое OPC × Коэффициент + Смещение (масштабирование перед записью в регистры)">Коэфф. ×</th>
               <th>Смещ. +</th>
-              <th title="Что записать в регистры при ошибке/плохом качестве">При ошибке</th>
-              <th>Значение ошибки</th>
               <th title="Зона нечувствительности в масштабированных единицах (сырое × Коэфф. + Смещение)">Зона нечувств.</th>
               <th>Комментарий</th>
               <th>Статус</th>
@@ -217,6 +241,8 @@
         Зона нечувствительности задаётся в этих же масштабированных единицах.
         Ссылка <code>4xxxx</code> — Holding Register, <code>3xxxx</code> — Input Register (адрес 0 → 40001 / 30001).
         Изменения карты применяются «на лету», без перезапуска Modbus-порта; теги с конфликтами адресов не записываются.
+        Политика при ошибке/недостоверном качестве — глобальная (блок «Качество OPC UA» выше); поля
+        <code>on_error</code>/<code>error_value</code> в старых картах и CSV сохранены для совместимости и на запись не влияют.
       </div>
     </div>
   </section>

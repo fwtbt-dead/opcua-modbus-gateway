@@ -570,6 +570,9 @@ def _merge_config(cur: AppConfig, payload: dict) -> AppConfig:
             raise HTTPException(status_code=422, detail="register_map должен быть списком")
         data["register_map"] = payload["register_map"]
 
+    if "quality_mode" in payload:
+        data["quality_mode"] = payload["quality_mode"]
+
     new_cfg = AppConfig.model_validate(data)
 
     new_password: str | None = None

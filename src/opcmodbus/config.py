@@ -158,6 +158,7 @@ class GeneralConfig(BaseModel):
 
 class AppConfig(BaseModel):
     version: int = 1
+    quality_mode: Literal["good_only", "good_or_uncertain"] = "good_only"
     opc: OpcConfig = Field(default_factory=OpcConfig)
     transport: TransportConfig = Field(default_factory=TransportConfig)
     serial: SerialConfig = Field(default_factory=SerialConfig)

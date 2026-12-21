@@ -419,6 +419,7 @@ async function init() {
     fillOpcForm();
     fillPortForm();
     fillSystemForm();
+    fillQualityForm();
   }
   renderMapTable();
   renderHeader();

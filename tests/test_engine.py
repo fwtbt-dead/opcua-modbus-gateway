@@ -9,7 +9,7 @@ from asyncua import ua
 
 from opcmodbus.config import AppConfig
 from opcmodbus.engine import BridgeEngine
-from opcmodbus.mapping.codec import encode_engineering
+from opcmodbus.mapping.codec import encode_engineering, encode_invalid
 from opcmodbus.mapping.model import Area, DataType, OnError, TagMapping, WordOrder
 from opcmodbus.modbus.slave import MemoryStore, ModbusSlaveError
 from tests.conftest import free_port, wait_until
@@ -111,10 +111,10 @@ async def test_full_pipeline(opc_server):
         assert holding[3] == 1
         assert st.read("input", 10, 3) == [0x4142, 0x0000, 0x0000]
 
-        # несуществующий узел: ошибка подписки и постоянное значение -123 в IR[0]
+        # несуществующий узел: ошибка подписки и маркер недостоверности int16 (0x7FFF) в IR[0]
         m_missing = cfg.register_map[4]
         assert await wait_until(lambda: engine.tag_states[m_missing.id].status == "error")
-        assert st.read("input", 0, 1) == [(-123) & 0xFFFF]
+        assert st.read("input", 0, 1) == [0x7FFF]
         assert "подписка отклонена" in engine.tag_states[m_missing.id].error
 
         # статус и значения транслируются в события для UI
@@ -149,24 +149,26 @@ async def test_full_pipeline(opc_server):
         await engine.stop()
 
 
-async def test_nan_keeps_last_value(opc_server):
+async def test_nan_writes_sentinel(opc_server):
     cfg, ids = build_cfg(opc_server)
     engine, slaves, events = await start_engine(cfg)
     try:
         assert await wait_until(lambda: engine.opc_status == "connected" and good(engine, cfg))
         st = slaves[-1].store
         uid = cfg.register_map[0].id
-        before = st.read("holding", 0, 2)
 
         await opc_server["temp"].write_value(ua.Variant(float("nan"), ua.VariantType.Float))
         assert await wait_until(lambda: engine.tag_states[uid].status == "error")
-        assert engine.tag_states[uid].registers == before
-        assert st.read("holding", 0, 2) == before  # hold_last: регистры не изменились
+        sentinel = encode_invalid(DataType.float, WordOrder.CDAB)
+        assert engine.tag_states[uid].registers == sentinel
+        assert engine.tag_states[uid].accepted is False
+        assert st.read("holding", 0, 2) == sentinel
         assert "nan" in (engine.tag_states[uid].error or "").lower()
 
-        # хорошее значение восстанавливает статус
+        # хорошее значение восстанавливает статус и регистры
         await opc_server["temp"].write_value(21.0, ua.VariantType.Float)
         assert await wait_until(lambda: engine.tag_states[uid].status == "good")
+        assert engine.tag_states[uid].accepted is True
         assert st.read("holding", 0, 2) == encode_engineering(21.0, DataType.float, WordOrder.CDAB)
     finally:
         await engine.stop()
@@ -197,11 +199,11 @@ async def test_deadband(opc_server):
         await engine.stop()
 
 
-async def test_error_policies(opc_server):
+async def test_global_invalid_policy_overrides_per_tag_on_error(opc_server):
     cfg, ids = build_cfg(opc_server)
     cfg.register_map[1].on_error = OnError.constant
-    cfg.register_map[1].error_value = -123  # счётчик → константа -123
-    cfg.register_map[2].on_error = OnError.zero  # работа → 0
+    cfg.register_map[1].error_value = -123  # старые per-tag поля игнорируются
+    cfg.register_map[2].on_error = OnError.zero
     engine, slaves, events = await start_engine(cfg)
     try:
         assert await wait_until(lambda: engine.opc_status == "connected" and good(engine, cfg))
@@ -209,16 +211,17 @@ async def test_error_policies(opc_server):
         m_counter, m_running = cfg.register_map[1], cfg.register_map[2]
         assert st.read("holding", 2, 2) == [7, 1]
 
-        # ошибка кодирования (строка вместо числа) → политика constant
+        # ошибка кодирования (строка вместо числа) → маркер int16 0x7FFF, не error_value
         engine.on_opc_value(ids["counter"], "not-a-number", True)
         assert engine.tag_states[m_counter.id].status == "error"
-        assert st.read("holding", 2, 1) == [(-123) & 0xFFFF]
+        assert st.read("holding", 2, 1) == [0x7FFF]
 
-        # плохое качество → политика zero (bool: только 0/1)
+        # плохое качество → маркер bool 0xFFFF, не zero
         engine.on_opc_value(ids["running"], True, False, "BadSensorFailure")
         st_r = engine.tag_states[m_running.id]
         assert st_r.status == "bad" and "BadSensorFailure" in st_r.error
-        assert st.read("holding", 3, 1) == [0]
+        assert st_r.accepted is False
+        assert st.read("holding", 3, 1) == [0xFFFF]
 
         # хорошие значения с сервера восстанавливают регистры
         await opc_server["counter"].write_value(9, ua.VariantType.Int16)
@@ -228,6 +231,71 @@ async def test_error_policies(opc_server):
         assert engine.tag_states[m_running.id].status == "good"
         await opc_server["running"].write_value(True, ua.VariantType.Boolean)
         assert await wait_until(lambda: st.read("holding", 3, 1) == [1])
+    finally:
+        await engine.stop()
+
+
+async def test_quality_mode_good_only_and_good_or_uncertain(opc_server):
+    cfg, ids = build_cfg(opc_server)
+    engine, slaves, events = await start_engine(cfg)
+    try:
+        assert await wait_until(lambda: engine.opc_status == "connected" and good(engine, cfg))
+        st = slaves[-1].store
+        tm = cfg.register_map[0]
+        uid = tm.id
+
+        # good_only: Uncertain не принимается → маркер float +Inf (CDAB)
+        engine.on_opc_value(ids["temp"], 55.0, False, "Uncertain")
+        ts = engine.tag_states[uid]
+        assert ts.status == "uncertain" and ts.accepted is False
+        assert st.read("holding", 0, 2) == encode_invalid(DataType.float, WordOrder.CDAB)
+
+        # Good восстанавливает обычное значение
+        engine.on_opc_value(ids["temp"], 20.0, True, "Good")
+        assert ts.status == "good" and ts.accepted is True
+        assert st.read("holding", 0, 2) == encode_engineering(20.0, DataType.float, WordOrder.CDAB)
+
+        # переключение глобального режима перезапускает движок
+        cfg2 = cfg.model_copy(deep=True)
+        cfg2.quality_mode = "good_or_uncertain"
+        await engine.apply_config(cfg2)
+        assert len(slaves) == 2
+        assert await wait_until(
+            lambda: engine.opc_status == "connected" and good(engine, cfg2), timeout=8
+        )
+        st2 = slaves[-1].store
+
+        # good_or_uncertain: Uncertain принимается и пишется значение
+        engine.on_opc_value(ids["temp"], 55.0, False, "Uncertain", quality="uncertain")
+        ts = engine.tag_states[uid]
+        assert ts.status == "uncertain" and ts.accepted is True
+        assert st2.read("holding", 0, 2) == encode_engineering(55.0, DataType.float, WordOrder.CDAB)
+
+        # Bad всё равно даёт маркер
+        engine.on_opc_value(ids["temp"], 99.0, False, "BadSensorFailure", quality="bad")
+        assert ts.status == "bad" and ts.accepted is False
+        assert st2.read("holding", 0, 2) == encode_invalid(DataType.float, WordOrder.CDAB)
+
+        engine.on_opc_value(ids["temp"], 21.0, True, "Good", quality="good")
+        assert ts.status == "good" and ts.accepted is True
+        assert st2.read("holding", 0, 2) == encode_engineering(21.0, DataType.float, WordOrder.CDAB)
+    finally:
+        await engine.stop()
+
+
+async def test_connection_loss_writes_sentinels(opc_server):
+    cfg, ids = build_cfg(opc_server)
+    engine, slaves, events = await start_engine(cfg)
+    try:
+        assert await wait_until(lambda: engine.opc_status == "connected" and good(engine, cfg))
+        st = slaves[-1].store
+        engine._mark_connection_lost()
+        ts_float = engine.tag_states[cfg.register_map[0].id]
+        ts_int = engine.tag_states[cfg.register_map[1].id]
+        assert ts_float.status == "stale" and ts_float.accepted is False
+        assert ts_int.status == "stale" and ts_int.accepted is False
+        assert st.read("holding", 0, 2) == encode_invalid(DataType.float, WordOrder.CDAB)
+        assert st.read("holding", 2, 1) == [0x7FFF]
     finally:
         await engine.stop()
 
@@ -264,7 +332,7 @@ async def test_hot_reload_map(opc_server):
             timeout=5,
         )
         assert st.read("holding", 30, 1) == [7]
-        assert st.read("input", 0, 1) == [(-123) & 0xFFFF]
+        assert st.read("input", 0, 1) == [0x7FFF]
         ts = engine.tag_states[tm.id]
         assert ts.status == "good" and ts.value == pytest.approx(25.0)
 
@@ -374,6 +442,7 @@ async def test_opc_unavailable_keeps_modbus_running():
         assert engine.opc_error
         assert engine.tag_states[cfg.register_map[0].id].status == "waiting"
         assert slaves[-1].started is True
+        assert slaves[-1].store.read("holding", 0, 1) == [0x7FFF]
         assert any(
             e["type"] == "status" and e["data"]["opc"] == "error" for e in events
         )

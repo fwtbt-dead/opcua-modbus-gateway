@@ -3,7 +3,7 @@ import struct
 
 import pytest
 
-from opcmodbus.mapping.codec import CodecError, decode_registers, encode_engineering
+from opcmodbus.mapping.codec import CodecError, decode_registers, encode_engineering, encode_invalid
 from opcmodbus.mapping.model import DataType, WordOrder
 
 
@@ -148,6 +148,41 @@ class TestBoolAndString:
         assert dec(regs_dcba, DataType.string, WordOrder.DCBA, length=2) == "AB"
         assert enc("ABCD", DataType.string, WordOrder.CDAB, length=2) == [0x4344, 0x4142]
         assert enc("ABCD", DataType.string, WordOrder.BADC, length=2) == [0x4241, 0x4443]
+
+
+class TestInvalidMarker:
+    """Маркер недостоверного значения, записываемый при плохом качестве."""
+
+    def test_float_and_double_are_positive_infinity(self):
+        for dtype in (DataType.float, DataType.double):
+            for order in WordOrder:
+                regs = encode_invalid(dtype, order)
+                val = decode_registers(regs, dtype, order)
+                assert math.isinf(val) and val > 0
+        assert encode_invalid(DataType.float, WordOrder.ABCD) == [0x7F80, 0x0000]
+        assert encode_invalid(DataType.double, WordOrder.ABCD) == [0x7FF0, 0, 0, 0]
+
+    @pytest.mark.parametrize(
+        "dtype,maximum",
+        [
+            (DataType.int16, 32767),
+            (DataType.uint16, 65535),
+            (DataType.int32, 2147483647),
+            (DataType.uint32, 4294967295),
+            (DataType.int64, 9223372036854775807),
+            (DataType.uint64, 18446744073709551615),
+        ],
+    )
+    def test_integer_types_decode_to_maximum(self, dtype, maximum):
+        for order in WordOrder:
+            regs = encode_invalid(dtype, order)
+            assert decode_registers(regs, dtype, order) == maximum
+
+    def test_bool_and_string(self):
+        for order in WordOrder:
+            assert encode_invalid(DataType.bool, order) == [0xFFFF]
+        assert encode_invalid(DataType.string, length=1) == [0xFFFF]
+        assert encode_invalid(DataType.string, length=4) == [0xFFFF] * 4
 
 
 class TestErrors:

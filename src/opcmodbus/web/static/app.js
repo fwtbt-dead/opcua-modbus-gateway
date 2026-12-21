@@ -230,7 +230,8 @@ function renderHeader() {
 function statusBadge(st) {
   if (!st) return '<span class="badge badge-muted" title="Нет данных">—</span>';
   const map = {
-    good: ['good', 'ok'], bad: ['bad', 'err'], error: ['ошибка', 'err'], stale: ['устарело', 'warn'],
+    good: ['good', 'ok'], uncertain: ['недостоверно', 'warn'], bad: ['bad', 'err'],
+    error: ['ошибка', 'err'], stale: ['устарело', 'warn'],
     waiting: ['ожидание', 'info'], disabled: ['выкл', 'muted'], unallocated: ['нет адреса', 'warn'],
     conflict: ['конфликт', 'err'], stopped: ['остановлен', 'muted'],
   };
