@@ -71,6 +71,7 @@ if ($ExePath) {
     $file = (Resolve-Path -LiteralPath $PythonPath).Path
 } else {
     $exeCandidates = @(
+        (Join-Path $PSScriptRoot 'OpcUaModbusGateway.exe'),
         (Join-Path $Root 'dist\OpcUaModbusGateway\OpcUaModbusGateway.exe'),
         (Join-Path $Root 'dist\OpcUaModbusGateway.exe')
     )

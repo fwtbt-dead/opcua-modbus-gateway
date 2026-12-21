@@ -5,7 +5,8 @@
 .DESCRIPTION
     Результат: dist\OpcUaModbusGateway\OpcUaModbusGateway.exe (каталог целиком нужно
     распространять вместе с файлами рядом). Дополнительно создаётся архив
-    dist\OpcUaModbusGateway-<версия>.zip.
+    dist\OpcUaModbusGateway-<версия>.zip; в него кладутся exe, _internal,
+    install-service.ps1, uninstall-service.ps1 и README.txt.
 
     Собранный exe поддерживает те же режимы:
         OpcUaModbusGateway.exe console [--no-browser] [--host ...] [--port ...] [--config ...]
@@ -80,6 +81,11 @@ if ($code -ne 0) { Write-Host "ОШИБКА: сборка PyInstaller завер
 $outDir = Join-Path $Root 'dist\OpcUaModbusGateway'
 $exe = Join-Path $outDir 'OpcUaModbusGateway.exe'
 if (-not (Test-Path -LiteralPath $exe)) { Write-Host "ОШИБКА: не найден результат сборки $exe" -ForegroundColor Red; exit 1 }
+
+# Скрипты установки/удаления службы и README кладём рядом с exe в архив
+Copy-Item -LiteralPath (Join-Path $Root 'scripts\install-service.ps1') -Destination $outDir -Force
+Copy-Item -LiteralPath (Join-Path $Root 'scripts\uninstall-service.ps1') -Destination $outDir -Force
+Copy-Item -LiteralPath (Join-Path $Root 'packaging\README-release.txt') -Destination (Join-Path $outDir 'README.txt') -Force
 
 $zip = Join-Path $Root ("dist\OpcUaModbusGateway-{0}.zip" -f $version)
 if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
